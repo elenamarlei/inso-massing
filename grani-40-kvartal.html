@@ -266,34 +266,80 @@ function build() {
 
   // ---- Стеклянный подиум: по улице (прямоугольник) или по башне ----
   const pplan = opt.street ? rectPlan(R.x0, R.z0, R.x1, R.z1) : offsetPlan(PLAN, i => [9, 5, 2, 0, 5, 7][i]), PH = PODIUM_H - 0.5;
+  const plinthHeight = 0.5, pavingHeight = 0.055;
+  const plinthMat = mat({ color: 0xd8c9ad });
+  const portalFrame = mat({ color: 0x2f3338, metalness: 0.4, roughness: 0.4 });
+  const portalGlass = mat({ color: ev ? 0xf4dcb0 : 0xa3b6c6, roughness: 0.1, metalness: 0.3, emissive: ev ? warm : 0, emissiveIntensity: ev ? 0.9 : 0 });
+  const southEdge = 0, northEdge = opt.street ? 2 : 3;
   for (let i = 0; i < pplan.length; i++) {
     const p = pplan[i], q = pplan[(i + 1) % pplan.length], d = new V2().subVectors(q, p).normalize(), len = p.distanceTo(q);
+    const out = new V2(-d.y, d.x);
     const c = canvas(len, PH), g = c.getContext('2d'); g.fillStyle = ev ? '#f0cf9c' : '#a3b1bc'; g.fillRect(0, 0, c.width, c.height);
     g.strokeStyle = '#30353b'; g.lineWidth = 2; for (let x = 0; x <= len; x += 1.5) { g.beginPath(); g.moveTo(x * PX, 0); g.lineTo(x * PX, c.height); g.stroke(); }
     g.beginPath(); g.moveTo(0, c.height - 4.5 * PX); g.lineTo(c.width, c.height - 4.5 * PX); g.stroke();
-    house.add(wall(p, q, 0.5, PH, new V2(-d.y, d.x), mat({ map: toTex(c), roughness: 0.15, metalness: 0.2, emissive: ev ? 0x8a6234 : 0, emissiveIntensity: ev ? 0.75 : 0 })));
+    const facadeMat = mat({ map: toTex(c), roughness: 0.15, metalness: 0.2, emissive: ev ? 0x8a6234 : 0, emissiveIntensity: ev ? 0.75 : 0 });
+    const edgePoint = x => p.clone().addScaledVector(d, x);
+    const facadePart = (x0, x1, bottom) => {
+      const mesh = wall(edgePoint(x0), edgePoint(x1), bottom, PH, out, facadeMat);
+      const v = (bottom - plinthHeight) / (PH - plinthHeight);
+      const uv = mesh.geometry.getAttribute('uv');
+      uv.setXY(0, x0 / len, v); uv.setXY(1, x1 / len, v);
+      uv.setXY(2, x1 / len, 1); uv.setXY(3, x0 / len, 1);
+      house.add(mesh);
+    };
+    const plinthPart = (x0, x1) => house.add(wall(edgePoint(x0), edgePoint(x1), 0, plinthHeight, out, plinthMat));
+    if (i !== southEdge && i !== northEdge) {
+      facadePart(0, len, plinthHeight);
+      plinthPart(0, len);
+      continue;
+    }
+
+    // Ось обоих входов проходит по x = 0. Проёмы строятся в плоскости стены.
+    const main = i === southEdge;
+    const width = main ? 14 : 8, height = main ? PH : 4.5;
+    const center = -p.x / d.x, left = center - width / 2, right = center + width / 2;
+    facadePart(0, left, plinthHeight); facadePart(right, len, plinthHeight);
+    if (height < PH) facadePart(left, right, height);
+    plinthPart(0, left); plinthPart(right, len);
+
+    const origin = edgePoint(center);
+    const portal = new THREE.Group();
+    portal.position.set(origin.x, 0, origin.y);
+    portal.rotation.y = -Math.atan2(d.y, d.x);
+    house.add(portal);
+    const part = (x0, y0, x1, y1, depth, z, material) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, y1 - y0, depth), material);
+      mesh.position.set((x0 + x1) / 2, (y0 + y1) / 2, z);
+      mesh.castShadow = mesh.receiveShadow = true;
+      portal.add(mesh);
+    };
+    const frame = (x0, y0, x1, y1) => part(x0, y0, x1, y1, 0.16, -0.08, portalFrame);
+    const half = width / 2, inner = width / 6, doorHeight = 3.6;
+    part(-half, pavingHeight, half, height, 0.08, -0.13, portalGlass);
+    for (const x of [-half + 0.1, -inner, inner, half - 0.1]) frame(x - 0.1, pavingHeight, x + 0.1, height);
+    frame(-half, height - 0.2, half, height);
+    frame(-half, doorHeight, half, doorHeight + 0.2);
+    frame(-0.04, pavingHeight, 0.04, doorHeight);
+    for (const x of [-0.45, 0.45]) part(x - 0.2, 1.2, x + 0.2, 1.28, 0.06, -0.06, portalFrame);
+
+    const threshold = new THREE.Mesh(new THREE.BoxGeometry(width, pavingHeight, 0.6), plinthMat);
+    threshold.position.set(0, pavingHeight / 2, 0);
+    threshold.receiveShadow = true;
+    portal.add(threshold);
+    if (!opt.street) {
+      // Сохраняем подходы от парка и от высадки при повороте подиума.
+      const joinZ = main ? R.z1 : R.z0;
+      const apron = [edgePoint(left), edgePoint(right)];
+      house.add(slab([...apron, new V2(apron[1].x, joinZ), new V2(apron[0].x, joinZ)], 0.049, 0.006, mat({ color: K.prom })));
+    }
+    if (ev) {
+      const light = new THREE.PointLight(0xffc27a, width * 4, 24);
+      light.position.set(0, 3, -0.4);
+      portal.add(light);
+    }
   }
-  // входы в лобби: стеклянный портал без козырька, внутри тёплый свет, порог из травертина вровень с землёй.
-  // Главный — с лицевой стороны, к парку (южная стена по центру, напротив перехода); второй, поменьше, — с севера, от высадки и паркинга
-  const portal = (z, dir, W, H) => {
-    const dark = mat({ color: 0x2f3338, metalness: 0.4, roughness: 0.4 });
-    const glass = mat({ color: ev ? 0xf4dcb0 : 0xa3b6c6, roughness: 0.1, metalness: 0.3, emissive: ev ? warm : 0x000000, emissiveIntensity: ev ? 0.9 : 0 });
-    const part = (x0, y0, x1, y1, m) => { const fr = m === dark, b = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, y1 - y0, fr ? 0.2 : 0.25), m); b.position.set((x0 + x1) / 2, (y0 + y1) / 2, fr ? z + dir * 0.18 : z); b.castShadow = true; house.add(b); };
-    const dh = Math.min(3.6, H - 0.5);
-    part(-W / 2, 0.5, W / 2, H, glass);                                   // витрина портала
-    for (const x of [-W / 2, -W / 6, W / 6, W / 2]) part(x - 0.1, 0.5, x + 0.1, H, dark);  // импосты: три секции, в средней двери
-    for (const x of [-W / 6 + 1.2, W / 6 - 1.2]) part(x - 0.04, 0.5, x + 0.04, dh, dark);   // створки распашных дверей
-    for (const x of [-1.8, 1.8]) part(x - 0.5, 1.2, x + 0.5, 1.35, dark); // ручки-накладки
-    part(-W / 2, H - 0.1, W / 2, H + 0.1, dark); part(-W / 2, dh, W / 2, dh + 0.2, dark);  // ригель над дверями
-    part(-W / 6 - 0.1, 0.5, W / 6 + 0.1, 0.65, dark);
-    const step = new THREE.Mesh(new THREE.BoxGeometry(W + 3, 0.12, 3.2), mat({ color: 0xe8e1d4 })); step.position.set(0, 0.06, z + dir * 1.5); step.receiveShadow = true; house.add(step);
-    if (ev) { const g = new THREE.PointLight(0xffc27a, W * 4, 24); g.position.set(0, 3, z + dir * 4); house.add(g); }
-  };
-  portal(R.z1 + 0.1, 1, 14, 8);
-  portal(R.z0 - 0.1, -1, 8, 4.5);
   house.add(slab(offsetPlan(pplan, 0.8), PH, 0.5, ceramic));
   if (ev) house.add(slab(offsetPlan(pplan, 0.7), PH - 0.04, 0.04, mat({ color: 0xffd9a0, emissive: warm, emissiveIntensity: 0.8 })));
-  house.add(slab(pplan, 0, 0.5, mat({ color: 0xd8c9ad })));                                         // травертиновый цоколь
   scene.add(house);
 
   const f1 = v => v.toFixed(1).replace('.', ','), az = v => v >= 0 ? `${Math.round(v)}° к востоку` : `${Math.round(-v)}° к западу`;
